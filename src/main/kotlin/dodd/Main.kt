@@ -41,6 +41,7 @@ fun main(args: Array<String>) {
             println("Options:")
             println("--modid <id>               Override default mod ID")
             println("--name <name>              Override default mod name")
+            println("--version <version>        Override default mod version")
             println("--class <name>             Override default class name")
             println("--description <text>       Override mcmod.info description")
             println("--url <url>                Set mcmod.info url")
@@ -49,6 +50,7 @@ fun main(args: Array<String>) {
             println("--credits <text>           Set mcmod.info credits")
             println("--logoFile <path>          Set mcmod.info logoFile")
             println("--mcmeta <text>            Override pack.mcmeta description")
+            println("--info <path>              Use mcmod.info from file")
             println()
             println("Example:")
             println("java -jar $jarName MyScriptAddon-2.0.zip")
@@ -62,6 +64,7 @@ fun main(args: Array<String>) {
 
         var modidOverride: String? = null
         var nameOverride: String? = null
+        var versionOverride: String? = null
         var classOverride: String? = null
         var descriptionOverride: String? = null
         var url: String? = null
@@ -70,6 +73,7 @@ fun main(args: Array<String>) {
         var credits: String? = null
         var logoFile: String? = null
         var mcmetaOverride: String? = null
+        var infoFile: String? = null
 
         var i = 1
         while (i < args.size) {
@@ -85,6 +89,7 @@ fun main(args: Array<String>) {
             when (arg) {
                 "--modid" -> modidOverride = value()
                 "--name" -> nameOverride = value()
+                "--version" -> versionOverride = value()
                 "--class" -> classOverride = value()
                 "--description" -> descriptionOverride = value()
                 "--url" -> url = value()
@@ -100,6 +105,7 @@ fun main(args: Array<String>) {
                 "--credits" -> credits = value()
                 "--logoFile" -> logoFile = value()
                 "--mcmeta" -> mcmetaOverride = value()
+                "--info" -> infoFile = value()
                 else -> throw IllegalArgumentException("Unknown option $arg")
             }
             ++i
@@ -110,13 +116,13 @@ fun main(args: Array<String>) {
         val fileNameRaw = if (fileNameLower.endsWith(".zip") || fileNameLower.endsWith(".jar")) { fileName.substring(0, fileName.length - 4) } else { fileName }
 
         var addonName = fileNameRaw
-        var version = "1.0"
+        var version = versionOverride ?: "1.0"
         val addonDirectoryName: String
         val hyphen = fileNameRaw.lastIndexOf('-')
         if (hyphen > 0 && hyphen < fileNameRaw.length - 1 && fileNameRaw.substring(hyphen + 1).firstOrNull()?.isDigit() == true) {
             addonName = fileNameRaw.substring(0, hyphen)
-            version = fileNameRaw.substring(hyphen + 1)
-            addonDirectoryName = fileNameRaw
+            version = versionOverride ?: fileNameRaw.substring(hyphen + 1)
+            addonDirectoryName = "$addonName-$version"
         }
         else {
             addonDirectoryName = "$fileNameRaw-$version"
@@ -171,6 +177,13 @@ fun main(args: Array<String>) {
         val classInternalName = "nc/sa/wrapper/$classSimpleName"
         val packDescription = mcmetaOverride ?: modName
         val description = descriptionOverride ?: "java script addon $modId resources"
+        val mcmodInfoOverride = infoFile?.let {
+            val path = Paths.get(it).toAbsolutePath().normalize()
+            if (!Files.isRegularFile(path)) {
+                throw IOException("Can not find mcmod.info file $path")
+            }
+            Files.readAllBytes(path)
+        }
 
         if (!Regex("[a-z][a-z0-9_]*").matches(modId)) {
             throw IllegalArgumentException("Invalid derived Forge mod ID - use only lowercase letters, digits and underscores, starting with a letter")
@@ -222,7 +235,7 @@ fun main(args: Array<String>) {
 
                             when {
                                 name == "mcmod.info" -> {
-                                    val mcmodInfoJson = buildString {
+                                    val mcmodInfoBytes = mcmodInfoOverride ?: buildString {
                                         append("[{\n")
                                         append("    \"modid\": \"").append(jsonEscape(modId)).append("\",\n")
                                         append("    \"name\": \"").append(jsonEscape(modName)).append("\",\n")
@@ -243,8 +256,8 @@ fun main(args: Array<String>) {
                                         append("    \"logoFile\": \"").append(jsonEscape(logoFile ?: "")).append("\",\n")
                                         append("    \"screenshots\": []\n")
                                         append("}]\n")
-                                    }
-                                    addBytes(out, written, name, mcmodInfoJson.toByteArray(StandardCharsets.UTF_8))
+                                    }.toByteArray(StandardCharsets.UTF_8)
+                                    addBytes(out, written, name, mcmodInfoBytes)
                                 }
 
                                 name == "pack.mcmeta" -> {
