@@ -3,6 +3,7 @@ package dodd
 import java.io.*
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
 import java.util.Locale
@@ -69,7 +70,7 @@ fun main(args: Array<String>) {
         var descriptionOverride: String? = null
         var url: String? = null
         var updateUrl: String? = null
-        val authorList = mutableListOf<String>()
+        var authorListOverride: List<String>? = null
         var credits: String? = null
         var logoFile: String? = null
         var mcmetaOverride: String? = null
@@ -95,12 +96,14 @@ fun main(args: Array<String>) {
                 "--url" -> url = value()
                 "--updateUrl" -> updateUrl = value()
                 "--authorList" -> {
+                    val authors = mutableListOf<String>()
                     for (author in value().split(',')) {
                         val trimmed = author.trim()
                         if (trimmed.isNotEmpty()) {
-                            authorList += trimmed
+                            authors += trimmed
                         }
                     }
+                    authorListOverride = authors
                 }
                 "--credits" -> credits = value()
                 "--logoFile" -> logoFile = value()
@@ -115,44 +118,53 @@ fun main(args: Array<String>) {
         val fileNameLower = fileName.lowercase(Locale.ROOT)
         val fileNameRaw = if (fileNameLower.endsWith(".zip") || fileNameLower.endsWith(".jar")) { fileName.substring(0, fileName.length - 4) } else { fileName }
 
+        val mcmodInfo = infoFile?.let {
+            val path = Paths.get(it).toAbsolutePath().normalize()
+            if (!Files.isRegularFile(path)) {
+                throw IOException("Can not find mcmod.info file $path")
+            }
+            ModInfo(path)
+        }
+
         var addonName = fileNameRaw
-        var version = versionOverride ?: "1.0"
-        val addonDirectoryName: String
+        var fileVersion: String? = null
         val hyphen = fileNameRaw.lastIndexOf('-')
         if (hyphen > 0 && hyphen < fileNameRaw.length - 1 && fileNameRaw.substring(hyphen + 1).firstOrNull()?.isDigit() == true) {
             addonName = fileNameRaw.substring(0, hyphen)
-            version = versionOverride ?: fileNameRaw.substring(hyphen + 1)
-            addonDirectoryName = "$addonName-$version"
+            fileVersion = fileNameRaw.substring(hyphen + 1)
         }
-        else {
-            addonDirectoryName = "$fileNameRaw-$version"
-        }
+
+        fun Map<String, Any?>.getString(key: String): String? = this[key] as? String
 
         val modId = modidOverride ?: run {
-            val sb = StringBuilder("nc_")
-            var underscorePrev = false
-            for (c in addonName.lowercase(Locale.ROOT)) {
-                val validChar = c in 'a'..'z' || c in '0'..'9'
-                if (validChar) {
-                    sb.append(c)
-                    underscorePrev = false
+            mcmodInfo?.entry?.getString("modid") ?: run {
+                val sb = StringBuilder("nc_")
+                var underscorePrev = false
+                for (c in addonName.lowercase(Locale.ROOT)) {
+                    val validChar = c in 'a'..'z' || c in '0'..'9'
+                    if (validChar) {
+                        sb.append(c)
+                        underscorePrev = false
+                    }
+                    else if (!underscorePrev) {
+                        sb.append('_')
+                        underscorePrev = true
+                    }
                 }
-                else if (!underscorePrev) {
-                    sb.append('_')
-                    underscorePrev = true
+                while (sb.isNotEmpty() && sb[sb.length - 1] == '_') {
+                    sb.setLength(sb.length - 1)
                 }
+                if (sb.toString() == "nc") {
+                    sb.append("_java_script_addon")
+                }
+                sb.toString()
             }
-            while (sb.isNotEmpty() && sb[sb.length - 1] == '_') {
-                sb.setLength(sb.length - 1)
-            }
-            if (sb.toString() == "nc") {
-                sb.append("_java_script_addon")
-            }
-            sb.toString()
         }
 
-        val modName = nameOverride ?: addonName
-        val classSimpleName = classOverride ?: run {
+        val modName = nameOverride ?: mcmodInfo?.entry?.getString("name") ?: addonName
+        val version = versionOverride ?: mcmodInfo?.entry?.getString("version") ?: fileVersion ?: "1.0"
+        val addonDirectoryName = "$addonName-$version"
+        val classSimpleName = if (classOverride != null) classOverride else {
             val built = StringBuilder("ScriptAddonWrapper")
             var capitalizeNext = true
             for (c in addonName) {
@@ -177,13 +189,6 @@ fun main(args: Array<String>) {
         val classInternalName = "nc/sa/wrapper/$classSimpleName"
         val packDescription = mcmetaOverride ?: modName
         val description = descriptionOverride ?: "java script addon $modId resources"
-        val mcmodInfoOverride = infoFile?.let {
-            val path = Paths.get(it).toAbsolutePath().normalize()
-            if (!Files.isRegularFile(path)) {
-                throw IOException("Can not find mcmod.info file $path")
-            }
-            Files.readAllBytes(path)
-        }
 
         if (!Regex("[a-z][a-z0-9_]*").matches(modId)) {
             throw IllegalArgumentException("Invalid derived Forge mod ID - use only lowercase letters, digits and underscores, starting with a letter")
@@ -210,6 +215,20 @@ fun main(args: Array<String>) {
             SKELETON_ADDON_DIRECTORY to addonDirectoryName
         )
 
+        val mcmodInfoBytes = mcmodInfo?.let {
+            val entry = it.entry
+            entry["modid"] = modId
+            entry["name"] = modName
+            entry["version"] = version
+            descriptionOverride?.let { value -> entry["description"] = value }
+            url?.let { value -> entry["url"] = value }
+            updateUrl?.let { value -> entry["updateUrl"] = value }
+            authorListOverride?.let { value -> entry["authorList"] = value }
+            credits?.let { value -> entry["credits"] = value }
+            logoFile?.let { value -> entry["logoFile"] = value }
+            (jsonString(it.root) + "\n").toByteArray(StandardCharsets.UTF_8)
+        }
+
         val outputJarRaw = "$OUTPUT_PATH/$fileNameRaw.jar"
         val outputJar = Paths.get(outputJarRaw).toAbsolutePath().normalize()
         outputJar.toAbsolutePath().normalize().parent?.let { Files.createDirectories(it) }
@@ -235,7 +254,8 @@ fun main(args: Array<String>) {
 
                             when {
                                 name == "mcmod.info" -> {
-                                    val mcmodInfoBytes = mcmodInfoOverride ?: buildString {
+                                    val authorList = authorListOverride ?: emptyList()
+                                    val outputModInfoBytes = mcmodInfoBytes ?: buildString {
                                         append("[{\n")
                                         append("    \"modid\": \"").append(jsonEscape(modId)).append("\",\n")
                                         append("    \"name\": \"").append(jsonEscape(modName)).append("\",\n")
@@ -257,7 +277,7 @@ fun main(args: Array<String>) {
                                         append("    \"screenshots\": []\n")
                                         append("}]\n")
                                     }.toByteArray(StandardCharsets.UTF_8)
-                                    addBytes(out, written, name, mcmodInfoBytes)
+                                    addBytes(out, written, name, outputModInfoBytes)
                                 }
 
                                 name == "pack.mcmeta" -> {
@@ -501,6 +521,223 @@ fun jsonEscape(value: String?): String {
         }
     }
     return out.toString()
+}
+
+class ModInfo(path: Path) {
+
+    private val parsed = JsonParser(String(Files.readAllBytes(path), StandardCharsets.UTF_8)).parse() as MutableList<*>
+
+    @Suppress("UNCHECKED_CAST")
+    val root get() = parsed as MutableList<Any?>
+
+    @Suppress("UNCHECKED_CAST")
+    val entry get() = parsed[0] as MutableMap<String, Any?>
+}
+
+data class JsonNumber(val value: String)
+
+fun jsonString(value: Any?, depth: Int = 0): String {
+    val indent = "    ".repeat(depth)
+    val nextIndent = "    ".repeat(depth + 1)
+
+    return when (value) {
+        null -> "null"
+        is String -> "\"" + jsonEscape(value) + "\""
+        is JsonNumber -> value.value
+        is Boolean -> value.toString()
+        is Map<*, *> -> {
+            if (value.isEmpty()) {
+                "{}"
+            }
+            else {
+                value.entries.joinToString(",\n", "{\n", "\n$indent}") {
+                    "$nextIndent\"" + jsonEscape(it.key.toString()) + "\": " + jsonString(it.value, depth + 1)
+                }
+            }
+        }
+        is List<*> -> {
+            if (value.isEmpty()) {
+                "[]"
+            }
+            else if (value.all { it == null || it is String || it is JsonNumber || it is Boolean }) {
+                value.joinToString(", ", "[", "]") { jsonString(it, depth) }
+            }
+            else {
+                value.joinToString(",\n", "[\n", "\n$indent]") { nextIndent + jsonString(it, depth + 1) }
+            }
+        }
+        else -> "\"" + jsonEscape(value.toString()) + "\""
+    }
+}
+
+class JsonParser(private val text: String) {
+    private var index = 0
+
+    fun parse(): Any? {
+        val value = parseValue()
+        skipWhitespace()
+        if (index != text.length) {
+            throw IOException("Unexpected character in JSON at offset $index")
+        }
+        return value
+    }
+
+    private fun parseValue(): Any? {
+        skipWhitespace()
+        if (index >= text.length) {
+            throw IOException("Unexpected end of JSON")
+        }
+
+        return when (val c = text[index]) {
+            '{' -> parseObject()
+            '[' -> parseArray()
+            '"' -> parseString()
+            't' -> parseLiteral("true", true)
+            'f' -> parseLiteral("false", false)
+            'n' -> parseLiteral("null", null)
+            else -> if (c == '-' || c in '0'..'9') { parseNumber() } else { throw IOException("Unexpected character in JSON at offset $index") }
+        }
+    }
+
+    private fun parseObject(): MutableMap<String, Any?> {
+        expect('{')
+        skipWhitespace()
+        val result = linkedMapOf<String, Any?>()
+        if (consume('}')) {
+            return result
+        }
+
+        while (true) {
+            skipWhitespace()
+            if (index >= text.length || text[index] != '"') {
+                throw IOException("Expected JSON object key at offset $index")
+            }
+            val key = parseString()
+            skipWhitespace()
+            expect(':')
+            result[key] = parseValue()
+            skipWhitespace()
+            if (consume('}')) {
+                return result
+            }
+            expect(',')
+        }
+    }
+
+    private fun parseArray(): MutableList<Any?> {
+        expect('[')
+        skipWhitespace()
+        val result = mutableListOf<Any?>()
+        if (consume(']')) {
+            return result
+        }
+
+        while (true) {
+            result += parseValue()
+            skipWhitespace()
+            if (consume(']')) {
+                return result
+            }
+            expect(',')
+        }
+    }
+
+    private fun parseString(): String {
+        expect('"')
+        val out = StringBuilder()
+        while (index < text.length) {
+            when (val c = text[index++]) {
+                '"' -> return out.toString()
+                '\\' -> {
+                    if (index >= text.length) {
+                        throw IOException("Unterminated JSON string escape")
+                    }
+                    when (val escaped = text[index++]) {
+                        '"', '\\', '/' -> out.append(escaped)
+                        'b' -> out.append('\b')
+                        'f' -> out.append('\u000C')
+                        'n' -> out.append('\n')
+                        'r' -> out.append('\r')
+                        't' -> out.append('\t')
+                        'u' -> {
+                            if (index + 4 > text.length) {
+                                throw IOException("Incomplete JSON unicode escape")
+                            }
+                            val code = text.substring(index, index + 4).toIntOrNull(16) ?: throw IOException("Invalid JSON unicode escape")
+                            out.append(code.toChar())
+                            index += 4
+                        }
+                        else -> throw IOException("Invalid JSON string escape \\$escaped")
+                    }
+                }
+                else -> {
+                    if (c.code < 0x20) {
+                        throw IOException("Unescaped control character in JSON string")
+                    }
+                    out.append(c)
+                }
+            }
+        }
+        throw IOException("Unterminated JSON string")
+    }
+
+    private fun parseNumber(): JsonNumber {
+        val start = index
+        consume('-')
+        if (!consumeDigits()) {
+            throw IOException("Invalid JSON number at offset $start")
+        }
+        if (consume('.')) {
+            if (!consumeDigits()) {
+                throw IOException("Invalid JSON number at offset $start")
+            }
+        }
+        if (consume('e') || consume('E')) {
+            if (!consume('+')) {
+                consume('-')
+            }
+            if (!consumeDigits()) {
+                throw IOException("Invalid JSON number at offset $start")
+            }
+        }
+        return JsonNumber(text.substring(start, index))
+    }
+
+    private fun parseLiteral(literal: String, value: Any?): Any? {
+        if (!text.startsWith(literal, index)) {
+            throw IOException("Invalid JSON literal at offset $index")
+        }
+        index += literal.length
+        return value
+    }
+
+    private fun skipWhitespace() {
+        while (index < text.length && text[index].isWhitespace()) {
+            ++index
+        }
+    }
+
+    private fun expect(c: Char) {
+        if (!consume(c)) {
+            throw IOException("Expected '$c' at offset $index")
+        }
+    }
+
+    private fun consume(c: Char): Boolean {
+        if (index < text.length && text[index] == c) {
+            ++index
+            return true
+        }
+        return false
+    }
+
+    private fun consumeDigits(): Boolean {
+        val start = index
+        while (index < text.length && text[index] in '0'..'9') {
+            ++index
+        }
+        return index > start
+    }
 }
 
 fun normalizeZipName(name: String?): String? {
